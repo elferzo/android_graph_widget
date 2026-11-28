@@ -8,8 +8,9 @@ RES="app/src/main/res"
 LAYOUT="$RES/layout"
 VALUES="$RES/values"
 XMLDIR="$RES/xml"
+MIPMAP="$RES/mipmap"
 
-mkdir -p "$PKG" "$LAYOUT" "$VALUES" "$XMLDIR"
+mkdir -p "$PKG" "$LAYOUT" "$VALUES" "$XMLDIR" "$MIPMAP"
 
 MISSING=0
 WARN=0
@@ -72,6 +73,25 @@ for xml in widget_calorie_chart.xml widget_activity_chart.xml; do
   elif [ -f "$LAYOUT/$xml" ]; then ok "$LAYOUT/$xml (уже в проекте)"
   else fail "$xml — положите в корень репозитория или в $LAYOUT"; fi
 done
+
+# ── 5. Иконка приложения: манифест ссылается на @mipmap/ic_launcher ──
+# Без неё AAPT падает: resource mipmap/ic_launcher not found.
+if [ -f ic_launcher.png ]; then
+  cp -f ic_launcher.png "$MIPMAP/ic_launcher.png"; ok "ic_launcher.png -> $MIPMAP"
+elif [ -f "$MIPMAP/ic_launcher.png" ]; then
+  ok "$MIPMAP/ic_launcher.png (уже в проекте)"
+elif [ -f "$RES/drawable/ic_launcher.png" ]; then
+  cp -f "$RES/drawable/ic_launcher.png" "$MIPMAP/ic_launcher.png"
+  ok "иконка взята из drawable"
+else
+  fail "ic_launcher.png — нет ни в корне, ни в $MIPMAP. Положите файл в корень репозитория"
+fi
+
+# круглая иконка: если манифест её просит, а файла нет — подкладываем ту же
+if [ -f "$MIPMAP/ic_launcher.png" ] && [ ! -f "$MIPMAP/ic_launcher_round.png" ]; then
+  cp -f "$MIPMAP/ic_launcher.png" "$MIPMAP/ic_launcher_round.png"
+  ok "ic_launcher_round.png создана копией"
+fi
 
 if [ "$MISSING" -ne 0 ]; then
   echo "Сборка неполная: см. строки MISS выше."; exit 1
