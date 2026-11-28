@@ -93,6 +93,47 @@ if [ -f "$MIPMAP/ic_launcher.png" ] && [ ! -f "$MIPMAP/ic_launcher_round.png" ];
   ok "ic_launcher_round.png создана копией"
 fi
 
+# ── 6. HTTP (не HTTPS) к панели ──────────────────────────────────────
+# targetSdk 28+ запрещает cleartext по умолчанию, а панель отдаёт http://.
+# Без этого приложение пишет: Cleartext HTTP traffic to ... not permitted.
+# Разрешаем открытый HTTP только для адреса панели, для остальных — как есть.
+PANEL_HOST="${PANEL_HOST:-178.208.86.99}"
+NSC="$XMLDIR/network_security_config.xml"
+cat > "$NSC" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">$PANEL_HOST</domain>
+    </domain-config>
+</network-security-config>
+XML
+ok "network_security_config.xml -> http разрешён только к $PANEL_HOST"
+
+MANIFEST="app/src/main/AndroidManifest.xml"
+if [ -f "$MANIFEST" ]; then
+  if grep -q 'networkSecurityConfig' "$MANIFEST"; then
+    ok "AndroidManifest.xml -> networkSecurityConfig уже указан"
+  elif grep -q '<application' "$MANIFEST"; then
+    cp -f "$MANIFEST" "$MANIFEST.bak"
+    sed -i '0,/<application/s||<application\n        android:networkSecurityConfig="@xml/network_security_config"|' "$MANIFEST"
+    if grep -q 'networkSecurityConfig' "$MANIFEST"; then
+      ok "AndroidManifest.xml -> добавлен networkSecurityConfig"
+    else
+      cp -f "$MANIFEST.bak" "$MANIFEST"
+      fail "AndroidManifest.xml — не удалось добавить networkSecurityConfig"
+    fi
+  else
+    fail "AndroidManifest.xml — нет тега <application>"
+  fi
+else
+  fail "AndroidManifest.xml — нет в проекте"
+fi
+
 if [ "$MISSING" -ne 0 ]; then
   echo "Сборка неполная: см. строки MISS выше."; exit 1
 fi
