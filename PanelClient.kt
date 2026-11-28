@@ -43,6 +43,15 @@ object PanelClient {
 
     private const val TIMEOUT_MS = 8000
 
+    /**
+     * Причина последней неудачи — чтобы вызывающий код (MainActivity)
+     * мог показать её пользователю, не разбирая исключение.
+     * Пишется в verify() и refreshWeek(), читается из UI-потока.
+     */
+    @Volatile
+    var lastErr: String? = null
+        private set
+
     /** Пути на всякий случай: панель могла назвать эндпоинт иначе. */
     private val CANDIDATES = arrayOf("/api/week", "/api/week.json", "/week")
 
@@ -75,16 +84,19 @@ object PanelClient {
     /** Проверка логина/пароля до сохранения. Печатает то, что ответила панель. */
     fun verify(url: String, user: String, pass: String): String {
         val base = normalize(url)
-        var lastErr: String? = null
+        lastErr = null
+        var why: String? = null
         for (path in CANDIDATES) {
             try {
                 val body = get(base + path, user, pass)
+                lastErr = null
                 return "Панель ответила, дней: ${countDays(body)}"
             } catch (e: Exception) {
-                lastErr = describe(e)
+                why = describe(e)
             }
         }
-        throw PanelException(lastErr ?: "панель недоступна")
+        lastErr = why ?: "панель недоступна"
+        throw PanelException(lastErr!!)
     }
 
     fun normalize(url: String): String {
@@ -107,15 +119,22 @@ object PanelClient {
         val pass = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_PASS, "") ?: ""
 
-        var lastErr: String? = null
+        lastErr = null
+        var why: String? = null
         for (path in CANDIDATES) {
             try {
                 val body = get(base + path, user, pass)
-                return store(ctx, body)
+                val ok = store(ctx, body)
+                if (ok) {
+                    lastErr = null
+                    return true
+                }
+                why = "ответ без ряда дат"
             } catch (e: Exception) {
-                lastErr = describe(e)
+                why = describe(e)
             }
         }
+        lastErr = why ?: "панель недоступна"
         Log.e("PanelClient", "неделя не загружена: $lastErr")
         return false
     }
