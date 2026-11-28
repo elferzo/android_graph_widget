@@ -17,38 +17,46 @@ SRC=(
   PanelClient.kt
 )
 
+XML=(
+  widget_calorie_chart.xml
+  widget_activity_chart.xml
+)
+
 MISSING=0
 for f in "${SRC[@]}"; do
   if [ -f "$f" ]; then
     cp -f "$f" "$PKG/$f"
     echo "ok   $f"
   else
-    echo "MISS $f — файла нет в корне репозитория"
+    echo "MISS $f - файла нет в корне репозитория"
     MISSING=1
   fi
 done
 
 # GarminClient больше никому не нужен: сеть к Garmin ушла на сервер.
-for stale in GarminClient.kt; do
+for stale in GarminClient.kt "GarminStore (2).kt"; do
   if [ -f "$PKG/$stale" ]; then
     rm -f "$PKG/$stale"
     echo "rm   $stale (не используется)"
   fi
 done
 
-# Layout виджетов должен существовать, иначе сборка упадёт на R.layout.*
-for xml in widget_calorie_chart.xml widget_activity_chart.xml; do
-  if [ -f "$LAYOUT/$xml" ]; then
+# Layout-ы: берём из корня репозитория, если они там есть, иначе оставляем уже лежащий.
+for xml in "${XML[@]}"; do
+  if [ -f "$xml" ]; then
+    cp -f "$xml" "$LAYOUT/$xml"
     echo "ok   $xml"
+  elif [ -f "$LAYOUT/$xml" ]; then
+    echo "ok   $LAYOUT/$xml (уже в проекте)"
   else
-    echo "WARN $LAYOUT/$xml — нет такого файла, положите его в репозиторий"
+    echo "MISS $xml - положите файл в корень репозитория или в $LAYOUT"
     MISSING=1
   fi
 done
 
 if [ "$MISSING" -ne 0 ]; then
-  echo "Сборка неполная: см. строки MISS/WARN выше."
+  echo "Сборка неполная: см. строки MISS выше."
   exit 1
 fi
 
-echo "Готово: исходы разложены в $PKG"
+echo "Готово: исходники разложены в $PKG, layout в $LAYOUT"

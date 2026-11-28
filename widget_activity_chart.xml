@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ActivityWidget: единственный элемент разметки. id "activity_chart_image" обязан совпадать
-     с R.id.activity_chart_image в ActivityWidget.updateWidget() — код вызывает только setImageViewBitmap. -->
-<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/activity_chart_image"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/transparent"
-    android:contentDescription="@string/widget_activity_description"
-    android:scaleType="fitCenter" />
+    android:background="@android:color/transparent">
+
+    <ImageView
+        android:id="@+id/activity_chart_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:scaleType="fitCenter"
+        android:contentDescription="@null" />
+</FrameLayout>
