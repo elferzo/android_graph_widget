@@ -1,176 +1,226 @@
 package com.example.graphwidget
 
-import android.app.AlarmManager
-import android.content.Intent
-import android.graphics.Color
-import android.os.Build
+import android.app.Activity
+import android.graphics.Typeface
 import android.os.Bundle
-import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
-import android.view.Gravity
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 
 /**
- * Экран настройки: поле для блока токена Garmin, живая проверка токена
- * и обновление обоих виджетов сразу после сохранения.
+ * Единственный экран настройки.
  *
- * Layout строится кодом — тогда setup_project.sh править не нужно,
- * а экран остаётся одним файлом.
+ * Никакого Garmin-токена здесь нет: приложение получает готовые недельные ряды
+ * с панели. Достаточно адреса, логина и пароля панели.
  *
- * Тема приложения — Theme.AppCompat.NoActionBar (тёмная), поэтому цвета
- * текста не переопределяются: иначе чёрный по тёмному фону не читается.
+ * UI строится кодом, чтобы не зависеть от activity_main.xml и R.id.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
-    private lateinit var input: EditText
+    private lateinit var urlField: EditText
+    private lateinit var userField: EditText
+    private lateinit var passField: EditText
     private lateinit var status: TextView
-    private lateinit var saveButton: Button
+    private lateinit var btnCheck: Button
+    private lateinit var btnSave: Button
 
-    private val cOk = Color.parseColor("#66BB6A")
-    private val cErr = Color.parseColor("#EF5350")
+    private val ui = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val pad = (20 * resources.displayMetrics.density).toInt()
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding(px(18), px(18), px(18), px(18))
         }
 
         root.addView(TextView(this).apply {
-            text = "GraphWidget — токен Garmin"
-            textSize = 20f
-            setPadding(0, 0, 0, pad)
+            text = "Панель Garmin"
+            textSize = 22f
+            setTypeface(typeface, Typeface.BOLD)
         })
 
         root.addView(TextView(this).apply {
-            text = "Токен выпускается один раз на компьютере:\n" +
-                    "    pip install garth\n" +
-                    "    python garmin_token.py\n\n" +
-                    "Выведенную строку (начинается с {) вставьте сюда целиком.\n\n" +
-                    "Пароль Garmin в приложении не хранится. OAuth1-токен действует " +
-                    "около года, OAuth2 приложение обновляет само."
+            text = "Виджет берёт недельные ряды только с панели. " +
+                   "Токен и пароль Garmin больше не нужны — они остаются на сервере."
             textSize = 13f
-            setPadding(0, 0, 0, pad)
+            setPadding(0, px(6), 0, px(14))
         })
 
-        input = EditText(this).apply {
-            hint = "{\"consumer_key\":\"...\",\"consumer_secret\":\"...\"," +
-                    "\"oauth1_token\":\"...\",\"oauth1_token_secret\":\"...\"}"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            isSingleLine = false
-            minLines = 4
-            gravity = Gravity.TOP or Gravity.START
-            typeface = android.graphics.Typeface.MONOSPACE
-            textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+        fun label(t: String) = TextView(this).apply {
+            text = t
+            textSize = 14f
+            setPadding(0, px(10), 0, px(2))
         }
-        root.addView(input)
 
-        saveButton = Button(this).apply {
-            text = "Сохранить и обновить виджеты"
-            setOnClickListener { onSaveClicked() }
+        root.addView(label("Адрес панели"))
+        urlField = EditText(this).apply {
+            setSingleLine(true)
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            hint = PanelClient.DEFAULT_URL
         }
-        root.addView(saveButton)
+        root.addView(urlField)
 
-        status = TextView(this).apply {
-            textSize = 13f
-            setPadding(0, pad, 0, 0)
+        root.addView(label("Логин"))
+        userField = EditText(this).apply {
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
-        root.addView(status)
+        root.addView(userField)
 
-        val alreadySaved = GarminClient.tokenConfigured(this)
+        root.addView(label("Пароль"))
+        passField = EditText(this).apply {
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        root.addView(passField)
+
+        btnCheck = Button(this).apply { text = "Проверить панель" }
+        root.addView(btnCheck)
+
+        btnSave = Button(this).apply { text = "Сохранить и обновить виджеты" }
+        root.addView(btnSave)
 
         root.addView(Button(this).apply {
-            text = "Подставить сохранённый токен в поле"
-            isEnabled = alreadySaved
+            text = "Очистить локальные данные"
             setOnClickListener {
-                // Блок нужен, чтобы перевыпустить/поправить токен, не бегая
-                // за ним заново на компьютер.
-                val blob = getSharedPreferences("garmin_auth", MODE_PRIVATE)
-                    .getString("token_blob", null)
-                if (blob != null) {
-                    input.setText(blob)
-                    say("Сохранённый токен подставлен. Правьте и сохраняйте.", null)
-                }
+                GarminStore.clear(this@MainActivity)
+                GraphWidget.updateWidgets(this@MainActivity)
+                ActivityWidget.updateWidgets(this@MainActivity)
+                say("Локальные данные очищены. Виджеты покажут «нет данных».")
             }
         })
 
-        root.addView(Button(this).apply {
-            text = "Разрешить точные обновления"
-            setOnClickListener { requestExactAlarms() }
-        })
+        status = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, px(14), 0, 0)
+        }
+        root.addView(status)
 
         setContentView(ScrollView(this).apply { addView(root) })
 
-        say(
-            if (alreadySaved) "Токен сохранён. Вставьте новый, чтобы заменить."
-            else "Токен не настроен — виджеты показывают заглушки.",
-            null
-        )
+        val saved = PanelClient.configured(this)
+        urlField.setText(if (saved) PanelClient.baseUrl(this) else PanelClient.DEFAULT_URL)
+        userField.setText(if (saved) PanelClient.userName(this) else PanelClient.DEFAULT_USER)
+        passField.setText("")
+
+        btnCheck.setOnClickListener { onCheck() }
+        btnSave.setOnClickListener { onSave() }
+
+        showState()
     }
 
-    private fun onSaveClicked() {
-        val raw = input.text.toString().trim()
-        if (raw.isEmpty()) { say("Поле пустое.", cErr); return }
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) showState()
+    }
 
-        saveButton.isEnabled = false
-        say("Проверяю токен у Garmin…", null)
+    // ── Действия ──────────────────────────────────────────────────────────
 
+    private fun onCheck() {
+        val url = urlField.text.toString().trim()
+        val user = userField.text.toString().trim()
+        val pass = passField.text.toString()
+        if (url.isEmpty() || user.isEmpty()) {
+            say("Заполните адрес и логин")
+            return
+        }
+        busy(true, "Проверяю панель…")
         Thread {
             try {
-                // Проверяем до записи: неверный блок не вытеснит рабочий.
-                val name = GarminClient.verifyToken(raw)
-                GarminClient.saveToken(this, raw)
-                runOnUiThread {
-                    saveButton.isEnabled = true
-                    say("Готово, аккаунт: $name.\nОбновляю виджеты…", cOk)
-                    refreshWidgets()
+                val base = PanelClient.verify(url, user, pass)
+                ui.post {
+                    busy(false, "Панель отвечает: $base\nНажмите «Сохранить и обновить виджеты»")
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    saveButton.isEnabled = true
-                    say("Не принят: ${e.message ?: e.javaClass.simpleName}", cErr)
-                }
+                val why = PanelClient.lastErr ?: "${e.javaClass.simpleName}: ${e.message}"
+                ui.post { busy(false, "Панель не ответила.\n$why") }
             }
         }.start()
     }
 
-    private fun refreshWidgets() {
-        try {
-            GraphWidget.scheduleAlarm(this)
-            GraphWidget.updateWidgets(this)
-            ActivityWidget.scheduleAlarm(this)
-            ActivityWidget.updateWidgets(this)
-        } catch (e: Exception) {
-            say("Токен сохранён, но обновление не запустилось: ${e.message}", cErr)
+    private fun onSave() {
+        val url = urlField.text.toString().trim()
+        val user = userField.text.toString().trim()
+        val pass = passField.text.toString()
+        if (url.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+            say("Нужны адрес, логин и пароль панели")
+            return
         }
-    }
-
-    private fun requestExactAlarms() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val am = getSystemService(ALARM_SERVICE) as AlarmManager
-            if (!am.canScheduleExactAlarms()) {
-                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-                return
+        busy(true, "Сохраняю и запрашиваю неделю…")
+        Thread {
+            try {
+                PanelClient.saveCredentials(this, url, user, pass, null)
+                val ok = PanelClient.refreshWeek(this)
+                ui.post {
+                    if (ok) {
+                        GraphWidget.updateWidgets(this)
+                        ActivityWidget.updateWidgets(this)
+                        busy(false, "Готово. Данные загружены, виджеты обновлены.\n\n" + stateText())
+                    } else {
+                        busy(false, "Настройки сохранены, но данные не получены.\n" +
+                                (PanelClient.lastErr ?: "неизвестная ошибка") +
+                                "\nВиджеты показывают последнее из кэша.")
+                    }
+                }
+            } catch (e: Exception) {
+                val why = PanelClient.lastErr ?: "${e.javaClass.simpleName}: ${e.message}"
+                ui.post { busy(false, "Не удалось сохранить.\n$why") }
             }
-        }
-        say("Точные обновления уже разрешены.", cOk)
+        }.start()
     }
 
-    private fun say(text: String, color: Int?) {
+    // ── Вспомогательное ───────────────────────────────────────────────────
+
+    private fun busy(on: Boolean, text: String) {
+        btnCheck.isEnabled = !on
+        btnSave.isEnabled = !on
         status.text = text
-        if (color != null) status.setTextColor(color)
+    }
+
+    private fun say(t: String) = ui.post { status.text = t }
+
+    private fun showState() {
+        status.text = stateText()
+    }
+
+    private fun stateText(): String {
+        if (!PanelClient.configured(this)) {
+            return "Панель не настроена.\nВведите адрес, логин и пароль."
+        }
+        val sb = StringBuilder()
+        sb.append("Панель: ").append(PanelClient.baseUrl(this)).append('\n')
+        sb.append("Пользователь: ").append(PanelClient.userName(this)).append('\n')
+        if (!GarminStore.hasData(this)) {
+            sb.append("Локальных данных нет — сохраните настройки, чтобы загрузить неделю.")
+            return sb.toString()
+        }
+        val upd = GarminStore.updatedAt(this)
+        val mins = if (upd <= 0L) -1L else (System.currentTimeMillis() / 1000L - upd) / 60L
+        sb.append("Обновлено: ").append(ago(mins)).append('\n')
+        val dates = GarminStore.dates(this, 7)
+        val filled = dates.count { it.isNotEmpty() }
+        sb.append("Дней в файле: ").append(filled).append(" из 7")
+        if (dates.isNotEmpty() && dates.last().isNotEmpty()) {
+            sb.append('\n').append("Последний день: ").append(dates.last())
+        }
+        return sb.toString()
+    }
+
+    private fun ago(mins: Long): String = when {
+        mins < 0L -> "нет данных"
+        mins < 1L -> "только что"
+        mins < 60L -> "$mins мин назад"
+        mins < 48 * 60L -> "${mins / 60L} ч назад"
+        else -> "${mins / (24 * 60L)} дн назад"
     }
 }

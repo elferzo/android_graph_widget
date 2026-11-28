@@ -8,29 +8,32 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.*
-import android.os.Bundle
+import android.text.format.DateFormat
 import android.util.Log
 import android.widget.RemoteViews
-import org.json.JSONArray
-import org.json.JSONObject
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Calendar
+import java.util.Locale
 
+/**
+ * Виджет шагов и калорий.
+ *
+ * В сеть не ходит и в Garmin не стучится. Источник данных — локальный файл
+ * GarminStore, который наполняет PanelClient одним запросом к панели.
+ * Нет значения -> Float.NaN -> на графике прочерк, линия рвётся, а не падает в ноль.
+ */
 class ActivityWidget : AppWidgetProvider() {
 
     companion object {
-        const val ACTION_UPDATE       = "com.example.graphwidget.ACTION_UPDATE_ACTIVITY"
-        const val PREFS_NAME          = "activitywidget_prefs"
-        const val KEY_CALORIES        = "last_calories"
-        const val KEY_STEPS           = "last_steps"
-        const val COLOR_CAL           = "#FF6D00"
-        const val COLOR_STP           = "#29B6F6"
+        const val ACTION_UPDATE = "com.example.graphwidget.ACTION_UPDATE_ACTIVITY"
+        const val COLOR_CAL = "#FF6D00"
+        const val COLOR_STP = "#29B6F6"
 
-        const val STP_MAX = 30_000f   // основная ось
-        const val CAL_MAX = 6_000f    // вспомогательная ось
+        const val STP_MAX = 30_000f
+        const val CAL_MAX = 6_000f
 
-        val DEFAULT_CAL = floatArrayOf(2200f, 2400f, 2100f, 2300f, 2500f, 2200f, 2000f)
-        val DEFAULT_STP = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        private const val INTERVAL_MS = 15 * 60 * 1000L
+        private const val STALE_MS = 3 * 60 * 60 * 1000L
 
         fun updateWidgets(context: Context) {
             val awm = context.getSystemService(Context.APPWIDGET_SERVICE) as AppWidgetManager
@@ -39,67 +42,70 @@ class ActivityWidget : AppWidgetProvider() {
         }
 
         fun updateWidget(context: Context, awm: AppWidgetManager, widgetId: Int) {
+            // 1. Сразу рисуем то, что уже лежит в файле. Сети здесь нет вообще.
+            draw(context, awm, widgetId)
+
+            // 2. Затем один запрос к панели. Не удался — на экране остаётся прежнее.
             Thread {
-                // Один проход по датам: шаги и калории из одного ответа.
-                // Раньше это были два цикла по 7 запросов, и шаги попадали под 429.
-                val (stp, cal) = fetchActivity(context)
-                val rv = RemoteViews(context.packageName, R.layout.widget_activity_chart)
-                rv.setImageViewBitmap(R.id.activity_chart_image, buildChartBitmap(cal, stp))
-                awm.updateAppWidgetOptions(widgetId, Bundle())
-                awm.updateAppWidget(widgetId, rv)
+                val ok = try {
+                    PanelClient.refreshWeek(context)
+                } catch (e: Exception) {
+                    Log.e("ActivityWidget", "панель: ${e.javaClass.simpleName}: ${e.message}")
+                    false
+                }
+                if (ok) draw(context, awm, widgetId)
             }.start()
         }
 
-        fun fetchActivity(context: Context): Pair<FloatArray, FloatArray> {
-            return try {
-                val (stp, cal) = GarminClient.fetchActivity(context)
-                cacheJson(context, KEY_STEPS, "steps", stp)
-                cacheJson(context, KEY_CALORIES, "calories", cal)
-                Pair(stp, cal)
-            } catch (e: Exception) {
-                Log.e("ActivityWidget", "Garmin: ${e.javaClass.simpleName}: ${e.message}")
-                Pair(
-                    loadCached(context, KEY_STEPS, "steps", DEFAULT_STP),
-                    loadCached(context, KEY_CALORIES, "calories", DEFAULT_CAL)
-                )
+        private fun draw(context: Context, awm: AppWidgetManager, widgetId: Int) {
+            val stp = GarminStore.series(context, GarminStore.KEY_STEPS)
+            val cal = GarminStore.series(context, GarminStore.KEY_CALORIES)
+            val labels = dateLabels(context)
+            val stale = !GarminStore.hasData(context) ||
+                    GarminStore.isStale(context, STALE_MS)
+
+            val rv = RemoteViews(context.packageName, R.layout.widget_activity_chart)
+            rv.setImageViewBitmap(R.id.activity_chart_image,
+                buildChartBitmap(cal, stp, labels, stale))
+            awm.updateAppWidget(widgetId, rv)
+        }
+
+        /** Подписи оси X берутся из того же файла, что и данные, — иначе даты съезжают. */
+        private fun dateLabels(context: Context): Array<String> {
+            val iso = GarminStore.dates(context, 7)
+            val inFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val outFmt = SimpleDateFormat("dd.MM", Locale.getDefault())
+            return Array(iso.size) { i ->
+                try {
+                    outFmt.format(inFmt.parse(iso[i])!!)
+                } catch (e: Exception) {
+                    ""
+                }
             }
         }
 
-        /** Кэш в формате старого сервера: {"steps":[...]} — loadCached не менялся. */
-        fun cacheJson(context: Context, cacheKey: String, key: String, values: FloatArray) {
-            try {
-                val arr = JSONArray()
-                for (v in values) arr.put(v.toInt())
-                val body = JSONObject().put(key, arr).toString()
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(cacheKey, body).apply()
-            } catch (e: Exception) { }
-        }
-
-        fun loadCached(context: Context, cacheKey: String, key: String, default: FloatArray): FloatArray {
-            val s = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(cacheKey, null) ?: return default
-            return try {
-                val arr = JSONObject(s).getJSONArray(key)
-                FloatArray(arr.length()) { arr.getDouble(it).toFloat() }
-            } catch (e: Exception) { default }
+        fun updatedAgo(context: Context): String {
+            val u = GarminStore.updatedAt(context)
+            if (u <= 0L) return "нет данных"
+            val min = (System.currentTimeMillis() / 1000L - u) / 60L
+            return when {
+                min < 1L -> "только что"
+                min < 60L -> "${min} мин назад"
+                min < 48 * 60L -> "${min / 60L} ч назад"
+                else -> "${min / (24 * 60L)} дн назад"
+            }
         }
 
         fun buildChartBitmap(
-            calData: FloatArray = DEFAULT_CAL,
-            stpData: FloatArray = DEFAULT_STP
+            calData: FloatArray,
+            stpData: FloatArray,
+            dateLabels: Array<String>,
+            stale: Boolean = false
         ): Bitmap {
             val W = 800; val H = 360
             val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-
-            val sdf = SimpleDateFormat("dd.MM", Locale.getDefault())
-            val dates = Array(7) { i ->
-                sdf.format(Calendar.getInstance().apply {
-                    add(Calendar.DAY_OF_YEAR, -(6 - i))
-                }.time)
-            }
 
             val titleH = 52f
             val padL   = 58f; val padR = 12f
@@ -108,6 +114,7 @@ class ActivityWidget : AppWidgetProvider() {
             val cW = plotRect.width(); val cH = plotRect.height()
 
             val n = 7
+            val dates = dateLabels
             val todayRightExtra = 0.55f
             val xRange = (n - 1).toFloat() + todayRightExtra
 
@@ -135,6 +142,14 @@ class ActivityWidget : AppWidgetProvider() {
             canvas.drawText("calories", padL + leftUW, padT - 26f, calPaint)
             canvas.drawText("_".repeat(rightCnt), padL + leftUW + calWordW, padT - 26f, uPaint)
             canvas.drawText("steps", padL + leftUW, padT - 4f, stpPaint)
+
+            // ── Индикатор устаревших данных (файл не обновлялся сутки) ─────
+            if (stale) {
+                Paint(Paint.ANTI_ALIAS_FLAG).also {
+                    it.color = Color.argb(200, 0xFF, 0xB3, 0x00)
+                    canvas.drawCircle(W - padR - 8f, padT - 18f, 4.5f, it)
+                }
+            }
 
             // ── Заливка + рамка ───────────────────────────────────────────
             Paint(Paint.ANTI_ALIAS_FLAG).also {
@@ -202,9 +217,12 @@ class ActivityWidget : AppWidgetProvider() {
 
             // ── Calories линия (вспомогательная ось 0–6000) ───────────────
             val calPath = Path()
+            var calPen = false
             for (i in 0 until n) {
+                if (calData[i].isNaN()) { calPen = false; continue }
                 val px = xPx(i.toFloat()); val py = yPxCal(calData[i])
-                if (i == 0) calPath.moveTo(px, py) else calPath.lineTo(px, py)
+                if (!calPen) calPath.moveTo(px, py) else calPath.lineTo(px, py)
+                calPen = true
             }
             Paint(Paint.ANTI_ALIAS_FLAG).also {
                 it.color = Color.parseColor(COLOR_CAL); it.strokeWidth = 2.2f
@@ -215,16 +233,22 @@ class ActivityWidget : AppWidgetProvider() {
                 color = Color.parseColor(COLOR_CAL); textSize = 17f; textAlign = Paint.Align.CENTER
             }
             for (i in 0 until n) {
-                val px = xPx(i.toFloat()); val py = yPxCal(calData[i])
-                val lbl = if (calData[i] > 0f) "${calData[i].toInt()}" else "-"
-                canvas.drawText(lbl, px, py - 8f, calLabel)
+                val px = xPx(i.toFloat())
+                if (calData[i].isNaN()) {
+                    canvas.drawText("-", px, yPxCal(0f) - 8f, calLabel)
+                    continue
+                }
+                canvas.drawText("${calData[i].toInt()}", px, yPxCal(calData[i]) - 8f, calLabel)
             }
 
             // ── Steps линия (основная ось 0–30000) ────────────────────────
             val stpPath = Path()
+            var stpPen = false
             for (i in 0 until n) {
+                if (stpData[i].isNaN()) { stpPen = false; continue }
                 val px = xPx(i.toFloat()); val py = yPxStp(stpData[i])
-                if (i == 0) stpPath.moveTo(px, py) else stpPath.lineTo(px, py)
+                if (!stpPen) stpPath.moveTo(px, py) else stpPath.lineTo(px, py)
+                stpPen = true
             }
             Paint(Paint.ANTI_ALIAS_FLAG).also {
                 it.color = Color.parseColor(COLOR_STP); it.strokeWidth = 1.8f
@@ -235,9 +259,12 @@ class ActivityWidget : AppWidgetProvider() {
                 color = Color.parseColor(COLOR_STP); textSize = 17f; textAlign = Paint.Align.CENTER
             }
             for (i in 0 until n) {
-                val px = xPx(i.toFloat()); val py = yPxStp(stpData[i])
-                val lbl = if (stpData[i] > 0f) "${stpData[i].toInt()}" else "-"
-                canvas.drawText(lbl, px, py - 8f, stpLabel)
+                val px = xPx(i.toFloat())
+                if (stpData[i].isNaN()) {
+                    canvas.drawText("-", px, yPxStp(0f) - 8f, stpLabel)
+                    continue
+                }
+                canvas.drawText("${stpData[i].toInt()}", px, yPxStp(stpData[i]) - 8f, stpLabel)
             }
 
             return bmp
@@ -250,13 +277,12 @@ class ActivityWidget : AppWidgetProvider() {
                 Intent(context, ActivityWidget::class.java).apply { action = ACTION_UPDATE },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val interval = 30 * 60 * 1000L
             try {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
-                    System.currentTimeMillis() + interval, pi)
+                    System.currentTimeMillis() + INTERVAL_MS, pi)
             } catch (e: SecurityException) {
                 am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
-                    System.currentTimeMillis() + interval, interval, pi)
+                    System.currentTimeMillis() + INTERVAL_MS, INTERVAL_MS, pi)
             }
         }
     }
